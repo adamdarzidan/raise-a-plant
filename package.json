@@ -1,0 +1,20 @@
+{
+  "name": "digital-pot",
+  "private": true,
+  "scripts": {
+    "broker": "npm --prefix server run broker",
+    "server": "npm --prefix server run server",
+    "dashboard": "npm --prefix dashboard run dev",
+    "plant": "cd firmware && $HOME/.platformio/penv/bin/pio run -e esp32s3 -t upload && $HOME/.platformio/penv/bin/python scripts/serial_log.py",
+    "plant:cable": "cd firmware && $HOME/.platformio/penv/bin/pio run -e esp32s3-cable -t upload && $HOME/.platformio/penv/bin/python scripts/serial_log.py --bridge",
+    "dev": "concurrently -n broker,server,dash,plant -c blue,green,magenta,yellow \"npm run broker\" \"npm run server\" \"npm run dashboard\" \"npm run plant\"",
+    "dev:cable": "concurrently -n broker,server,dash,plant -c blue,green,magenta,yellow \"npm run broker\" \"npm run server\" \"npm run dashboard\" \"npm run plant:cable\"",
+    "dev:noplant": "concurrently -n broker,server,dash -c blue,green,magenta \"npm run broker\" \"npm run server\" \"npm run dashboard\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  },
+  "dependencies": {
+    "serial": "^0.0.9"
+  }
+}
