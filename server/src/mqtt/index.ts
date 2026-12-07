@@ -1,6 +1,6 @@
 import mqtt, { type MqttClient } from "mqtt";
-import { db } from "../db/index.js";
 import type { Reading } from "../types.js";
+import { insertReadings } from "../db/readings.js";
 
 let client: MqttClient;
 
@@ -36,19 +36,7 @@ export function initMqtt() {
     }
 
     // missing sensor -> null (better-sqlite3 throws on undefined)
-    const lux = data.lux ?? null;
-    const temp = data.temp ?? null;
-    const humidity = data.humidity ?? null;
-    const moisture = data.moisture ?? null;
-    const soilTemp = data.soilTemp ?? null;
-    const ts = Date.now(); // ESP32 has no real clock, so the server stamps it
-
-    db.prepare(
-      `INSERT INTO readings (pot_id, ts, lux, temp, humidity, moisture, soil_temp)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(potId, ts, lux, temp, humidity, moisture, soilTemp);
-
-    console.log(`db: saved reading from ${potId}`);
+    insertReadings(potId, data);
   });
 
   client.on("reconnect", () => console.log("mqtt: reconnecting..."));
