@@ -1,1 +1,10 @@
 node_modules
+
+# Whisper speech-to-text models (large downloads)
+server/models/*.bin
+
+# secrets (API keys)
+.env
+
+# generated spoken replies
+server/audio/

@@ -1,6 +1,6 @@
 // EE-250 Digital Pot — sensors
 // Reads every sensor on the STEMMA QT / I2C chain and shows the values
-// on Serial Monitor (115200 baud) and the OLED.
+// on Serial Monitor (115200 baud). The OLED lives in lcd.cpp.
 //
 // Written with help from Claude (Anthropic) — acknowledged per course AI-use
 // policy.
@@ -15,10 +15,9 @@
 
 Adafruit_AHTX0 aht;
 BH1750 lightMeter;
-Adafruit_SSD1306 display(128, 64, &Wire, -1);
 Adafruit_seesaw soil;
 
-bool ahtOk = false, lightOk = false, oledOk = false, soilOk = false;
+bool ahtOk = false, lightOk = false, soilOk = false;
 
 // Lists every device that answers on the I2C bus.
 void scanI2C() {
@@ -41,23 +40,11 @@ void sensorSetup() {
 
   ahtOk = aht.begin();
   lightOk = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE);
-  oledOk = display.begin(SSD1306_SWITCHCAPVCC, 0x3D);
   soilOk = soil.begin(0x36);
 
   Serial.printf("AHT20:  %s\n", ahtOk ? "OK" : "NOT FOUND");
   Serial.printf("BH1750: %s\n", lightOk ? "OK" : "NOT FOUND");
-  Serial.printf("OLED:   %s\n", oledOk ? "OK" : "NOT FOUND");
   Serial.printf("Soil:   %s\n", soilOk ? "OK" : "NOT FOUND");
-
-  if (oledOk) {
-    display.clearDisplay();
-    display.setTextColor(SSD1306_WHITE);
-    display.setTextSize(1);
-    display.setCursor(0, 0);
-    display.println("Digital Pot");
-    display.println("starting...");
-    display.display();
-  }
 }
 
 SensorReading readSensors() {
@@ -82,16 +69,4 @@ void printReading(const SensorReading &r) {
   Serial.printf("temp=%.1fC  humidity=%.1f%%  light=%.0f lux  moisture=%d  "
                 "soilTemp=%.1fC\n",
                 r.tempC, r.humidity, r.lux, r.moisture, r.soilTempC);
-}
-
-void showReading(const SensorReading &r) {
-  if (!oledOk)
-    return;
-  display.clearDisplay();
-  display.setCursor(0, 0);
-  display.printf("Temp:  %.1f C\n", r.tempC);
-  display.printf("Humid: %.1f %%\n", r.humidity);
-  display.printf("Light: %.0f lux\n", r.lux);
-  display.printf("Soil:  %d\n", r.moisture);
-  display.display();
 }

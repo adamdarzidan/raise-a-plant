@@ -1,6 +1,8 @@
 import mqtt, { type MqttClient } from "mqtt";
 import type { Reading } from "../types.js";
 import { insertReadings } from "../db/readings.js";
+import { touchPot } from "../db/pots.js";
+import { potEvents } from "../events.js";
 
 let client: MqttClient;
 
@@ -9,14 +11,29 @@ export function initMqtt() {
 
   client.on("connect", () => {
     console.log("mqtt: connected");
-    client.subscribe(["pots/+/telemetry", "pots/+/heard", "pots/+/status"]);
+    client.subscribe(["pots/+/telemetry", "pots/+/event", "pots/+/status"]);
   });
 
   client.on("message", (topic, payload) => {
     const [, potId, kind] = topic.split("/");
     if (!potId) return;
 
-    // status / heard messages aren't sensor readings, so don't try to save them
+    // any message from a pot = it's alive; new pots get added automatically
+    touchPot(potId, kind === "status" ? payload.toString() : undefined);
+
+    // things the pot did: started listening, finished a line... (see events.ts)
+    if (kind === "event") {
+      try {
+        const e = JSON.parse(payload.toString());
+        console.log(`mqtt: ${potId} ${e.type}${e.id ? ` ${e.id}` : ""}`);
+        potEvents.emit("event", { ...e, potId });
+      } catch {
+        console.error(`mqtt: bad event from ${potId}:`, payload.toString());
+      }
+      return;
+    }
+
+    // status messages aren't sensor readings, so don't try to save them
     if (kind !== "telemetry") {
       console.log(`mqtt: ${topic} -> ${payload.toString()}`);
       return;
@@ -44,5 +61,6 @@ export function initMqtt() {
 }
 
 export function sendCommand(potId: string, command: object) {
+  if (!client?.connected) return;
   client.publish(`pots/${potId}/cmd`, JSON.stringify(command), { qos: 1 });
 }

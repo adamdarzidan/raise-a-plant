@@ -1,9 +1,27 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+#include "lcd.h"
 #include "mqtt_client.h"
+#include "voice.h"
 
-const char *POT_ID = "pot1";
+// Every pot runs the same firmware: its ID comes from the chip's unique MAC
+// address (e.g. "pot-3fa21c"), so 2-3 pots never collide on the broker.
+// To pick a name yourself instead, uncomment this:
+// #define POT_ID_OVERRIDE "pot1"
+static char potIdBuf[16] = "pot";
+const char *POT_ID = potIdBuf;
+
+static void makePotId() {
+#ifdef POT_ID_OVERRIDE
+  strlcpy(potIdBuf, POT_ID_OVERRIDE, sizeof potIdBuf);
+#else
+  uint64_t mac = ESP.getEfuseMac(); // byte 0 of the MAC is the lowest byte
+  snprintf(potIdBuf, sizeof potIdBuf, "pot-%02x%02x%02x", (uint8_t)(mac >> 24),
+           (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+#endif
+  Serial.printf("pot id: %s\n", POT_ID);
+}
 
 // Builds the JSON the server expects. Shared by both modes below.
 // Sensors that failed are left out (the server stores them as NULL).
@@ -27,6 +45,7 @@ static void buildJson(const SensorReading &r, char *buf, size_t len) {
 #ifdef USE_CABLE
 
 void mqttSetup() {
+  makePotId();
   Serial.println("cable mode: Wi-Fi off, sending readings over USB");
 }
 
@@ -38,27 +57,148 @@ void publishReading(const SensorReading &r) {
   Serial.printf("TELEMETRY %s %s\n", POT_ID, buf);
 }
 
+// The bridge forwards these lines to pots/<id>/event
+void potEvent(const char *type, const char *id) {
+  Serial.printf("\nEVENT %s {\"type\":\"%s\",\"id\":\"%s\"}\n", POT_ID, type, id);
+}
+
 #else
 // ---------------------------- WI-FI MODE ------------------------------------
+#include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
 
 const char *WIFI_SSID = "Adam";
 const char *WIFI_PASS = "test12345";
-const char *MQTT_HOST = "10.23.130.102";
+
+// The computer running the broker + server (npm run dev:noplant). Its network
+// name works on any Wi-Fi/hotspot both are on, even when its IP changes.
+// Find it with `scutil --get LocalHostName` (+ ".local"). If the name doesn't
+// resolve, put the computer's IP address here instead, e.g. "172.20.10.2".
+const char *SERVER_NAME = "Adams-MacBook-Pro.local";
 const uint16_t MQTT_PORT = 1883;
+
+static char serverIp[40] = "";
+const char *MQTT_HOST = serverIp; // also used by voice.cpp for the HTTP server
 
 WiFiClient net;
 PubSubClient mqtt(net);
-char topicTelemetry[48], topicStatus[48], topicCmd[48];
+char topicTelemetry[48], topicStatus[48], topicCmd[48], topicEvent[48];
 
-// Commands from the server arrive here (pots/<id>/cmd)
+// Events wait here until loop() can publish them (the MQTT client isn't
+// safe to use from other tasks).
+struct Event {
+  char type[16], id[24];
+};
+static QueueHandle_t events;
+
+void potEvent(const char *type, const char *id) {
+  Event e;
+  strlcpy(e.type, type, sizeof e.type);
+  strlcpy(e.id, id, sizeof e.id);
+  if (events)
+    xQueueSend(events, &e, 0);
+}
+
+// Commands from the server arrive here (pots/<id>/cmd):
+//   {"play":"/audio/x.mp3","emotion":"happy","id":"ab12"}  say a chat line
+//   {"stop":true}                    stop the chat line (a human is talking)
+//   {"emotion":"curious","ms":4000}  show that face for 4 s
 void onMessage(char *topic, byte *payload, unsigned int len) {
   Serial.printf("mqtt: message on %s: %.*s\n", topic, len, (char *)payload);
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, len))
+    return;
+  if (doc["stop"] | false)
+    voiceStopRemote();
+  if (doc["play"].is<const char *>())
+    voicePlayRemote(doc["play"], doc["emotion"] | "neutral", doc["id"] | "");
+  else if (doc["emotion"].is<const char *>())
+    lcdPreviewEmotion(doc["emotion"], doc["ms"] | 4000);
+}
+
+// Turns SERVER_NAME into an IP address (name.local via mDNS, or an IP as is).
+static bool resolveServer() {
+  IPAddress ip;
+  const char *dot = strstr(SERVER_NAME, ".local");
+  if (ip.fromString(SERVER_NAME)) {
+    // already an IP
+  } else if (dot) {
+    String host = String(SERVER_NAME).substring(0, dot - SERVER_NAME);
+    ip = MDNS.queryHost(host.c_str(), 3000);
+  } else {
+    WiFi.hostByName(SERVER_NAME, ip);
+  }
+  if (ip == IPAddress((uint32_t)0)) {
+    Serial.printf("mqtt: can't find \"%s\" on this network. Is the computer on the "
+                  "same Wi-Fi? (Or put its IP in SERVER_NAME.)\n", SERVER_NAME);
+    return false;
+  }
+  if (strcmp(serverIp, ip.toString().c_str()) != 0) {
+    strlcpy(serverIp, ip.toString().c_str(), sizeof serverIp);
+    Serial.printf("mqtt: server %s is at %s\n", SERVER_NAME, serverIp);
+    mqtt.setServer(serverIp, MQTT_PORT);
+  }
+  return true;
+}
+
+static const char *wifiStatusName(wl_status_t s) {
+  switch (s) {
+  case WL_NO_SSID_AVAIL: return "network not found (5 GHz only? hotspot asleep? name typo?)";
+  case WL_CONNECT_FAILED: return "connect failed (wrong password?)";
+  case WL_CONNECTION_LOST: return "connection lost";
+  case WL_DISCONNECTED: return "disconnected / still trying";
+  case WL_IDLE_STATUS: return "idle";
+  default: return "other";
+  }
+}
+
+// Lists the 2.4 GHz networks the ESP32 can see, and whether ours is one.
+static void scanWifi() {
+  Serial.println("wifi: scanning...");
+  int n = WiFi.scanNetworks();
+  bool found = false;
+  for (int i = 0; i < n; i++) {
+    bool ours = WiFi.SSID(i) == WIFI_SSID;
+    found |= ours;
+    Serial.printf("  %s \"%s\"  signal %d dBm  channel %d\n", ours ? "->" : "  ",
+                  WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
+  }
+  if (!found)
+    Serial.printf("wifi: \"%s\" is NOT visible to the ESP32 (it only sees 2.4 GHz)\n",
+                  WIFI_SSID);
+  WiFi.scanDelete();
+}
+
+static void connectWifi() {
+  WiFi.mode(WIFI_STA);
+  scanWifi();
+
+  for (int attempt = 1;; attempt++) {
+    Serial.printf("wifi: connecting to \"%s\" (attempt %d)\n", WIFI_SSID, attempt);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) // ~15 s
+      delay(500);
+
+    if (WiFi.status() == WL_CONNECTED)
+      break;
+    Serial.printf("wifi: failed: %s\n", wifiStatusName(WiFi.status()));
+    WiFi.disconnect();
+    if (attempt % 3 == 0)
+      scanWifi(); // every few tries, look again
+  }
+
+  Serial.printf("wifi: connected, ESP32 ip %s\n", WiFi.localIP().toString().c_str());
 }
 
 static void connectMqtt() {
   while (!mqtt.connected()) {
+    if (WiFi.status() != WL_CONNECTED)
+      connectWifi();
+    if (!resolveServer()) { // looked up every try: the computer's IP may change
+      delay(2000);
+      continue;
+    }
     Serial.print("mqtt: connecting... ");
     // last will: broker publishes "offline" for us if we drop off
     if (mqtt.connect(POT_ID, topicStatus, 1, true, "offline")) {
@@ -73,20 +213,16 @@ static void connectMqtt() {
 }
 
 void mqttSetup() {
+  makePotId();
   snprintf(topicTelemetry, sizeof topicTelemetry, "pots/%s/telemetry", POT_ID);
   snprintf(topicStatus, sizeof topicStatus, "pots/%s/status", POT_ID);
   snprintf(topicCmd, sizeof topicCmd, "pots/%s/cmd", POT_ID);
+  snprintf(topicEvent, sizeof topicEvent, "pots/%s/event", POT_ID);
+  events = xQueueCreate(8, sizeof(Event));
 
-  Serial.printf("wifi: connecting to %s", WIFI_SSID);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.printf("\nwifi: connected, ip %s\n",
-                WiFi.localIP().toString().c_str());
+  connectWifi();
+  MDNS.begin(POT_ID); // needed to look up SERVER_NAME (and lets you ping pot-xxxx.local)
 
-  mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMessage);
   mqtt.setBufferSize(512);
 }
@@ -95,6 +231,13 @@ void mqttLoop() {
   if (!mqtt.connected())
     connectMqtt();
   mqtt.loop();
+
+  Event e;
+  while (xQueueReceive(events, &e, 0) == pdTRUE) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "{\"type\":\"%s\",\"id\":\"%s\"}", e.type, e.id);
+    mqtt.publish(topicEvent, buf);
+  }
 }
 
 void publishReading(const SensorReading &r) {
