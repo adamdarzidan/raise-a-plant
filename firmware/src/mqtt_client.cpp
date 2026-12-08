@@ -177,8 +177,10 @@ static bool resolveServer() {
   if (strcmp(serverIp, ip.toString().c_str()) != 0) {
     strlcpy(serverIp, ip.toString().c_str(), sizeof serverIp);
     Serial.printf("mqtt: server %s is at %s\n", SERVER_NAME, serverIp);
-    mqtt.setServer(serverIp, MQTT_PORT);
   }
+  // always (re)set it: even when the address is what serverIp started as,
+  // the MQTT library still has to be told
+  mqtt.setServer(serverIp, MQTT_PORT);
   return true;
 }
 
