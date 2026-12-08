@@ -62,6 +62,13 @@ void speakerSetup() {
 #endif
 }
 
+// Clicks happen when the speaker jumps straight between silence and sound, so
+// playback always fades in over FADE samples, and every stop (end of a line,
+// interrupt, data arriving late) ramps smoothly down to silence instead.
+static const int FADE = 160;    // 10 ms at 16 kHz
+static int fadeInLeft = 0;      // samples still fading in
+static int16_t lastOut = 0;     // last sample sent, where a ramp-down starts
+
 bool speakerBeginPcm(uint32_t rate) {
   if (txOk && rate != txRate) { // restart I2S at the new rate
     tx.end();
@@ -69,6 +76,8 @@ bool speakerBeginPcm(uint32_t rate) {
     tx.setPins(SPK_BCLK_PIN, SPK_LRC_PIN, SPK_DIN_PIN);
     txOk = tx.begin(I2S_MODE_STD, txRate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
   }
+  fadeInLeft = FADE;
+  lastOut = 0;
   return txOk;
 }
 
@@ -80,17 +89,37 @@ void speakerWritePcm(const int16_t *samples, size_t n) {
   for (size_t start = 0; start < n; start += 256) {
     size_t count = min((size_t)256, n - start);
     for (size_t k = 0; k < count; k++) {
-      int16_t s = (int16_t)(samples[start + k] * gain);
+      float g = gain;
+      if (fadeInLeft > 0)
+        g *= 1.0f - (float)fadeInLeft-- / FADE;
+      int16_t s = (int16_t)(samples[start + k] * g);
       buf[2 * k] = s; // mono -> both channels
       buf[2 * k + 1] = s;
     }
+    lastOut = buf[2 * (count - 1)];
     tx.write((uint8_t *)buf, count * 2 * sizeof(int16_t)); // waits for room in I2S
   }
+}
+
+// Glide from the last sample down to silence; the next write fades back in.
+void speakerPausePcm() {
+  if (!txOk)
+    return;
+  int16_t buf[2 * FADE];
+  for (int k = 0; k < FADE; k++) {
+    int16_t s = (int16_t)(lastOut * (1.0f - (float)(k + 1) / FADE));
+    buf[2 * k] = s;
+    buf[2 * k + 1] = s;
+  }
+  tx.write((uint8_t *)buf, sizeof buf);
+  lastOut = 0;
+  fadeInLeft = FADE;
 }
 
 void speakerEndPcm() {
   if (!txOk)
     return;
+  speakerPausePcm();
   int16_t buf[2 * 256] = {}; // trailing silence so the last bit isn't cut off
   for (int i = 0; i < 8; i++)
     tx.write((uint8_t *)buf, sizeof buf);
@@ -175,5 +204,6 @@ void speakerStop() {
 bool speakerBeginPcm(uint32_t) { return false; }
 void speakerWritePcm(const int16_t *, size_t) {}
 void speakerEndPcm() {}
+void speakerPausePcm() {}
 void speakerPlayPcm(const int16_t *, size_t, uint32_t) {}
 #endif

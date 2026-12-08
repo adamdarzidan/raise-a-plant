@@ -4,11 +4,13 @@ import { getLatestReading, getReadings, getStats } from "../db/readings.js";
 import {
   deletePot, getPot, isOnline, listPots, potName, touchPot, updatePotSettings, voiceFor, type PotRow,
 } from "../db/pots.js";
-import { clearMemory, getMemory, memoryBytes, MEMORY_LIMIT_BYTES, remember } from "../db/memory.js";
+import { clearMemory, getMemory, lastExchange, memoryBytes, MEMORY_LIMIT_BYTES, remember } from "../db/memory.js";
 import { EMOTIONS, plantReply, type PlantReply } from "../ai/index.js";
 import { DEFAULT_PRESET, PRESETS } from "../ai/personalities.js";
 import { sendCommand } from "../mqtt/index.js";
 import { AUDIO_DIR, speak, transcribe, VOICES } from "../voice/index.js";
+import { forgetAnalytics, getAnalytics, train } from "../analytics/index.js";
+import { clearSimulated, simulatePot } from "../analytics/simulate.js";
 import { chatterState, humanTalking, saveChatterSettings, startChat, stopChat } from "../chatter/index.js";
 
 // What the dashboard gets for each pot
@@ -24,6 +26,10 @@ function potJson(pot: PotRow) {
     firstSeen: pot.first_seen,
     latest: getLatestReading(pot.id) ?? null,
     memoryBytes: memoryBytes(pot.id),
+    lastEmotion: (() => {
+      const m = lastExchange(pot.id);
+      return m ? { emotion: m.emotion, ts: m.ts } : null;
+    })(),
   };
 }
 
@@ -98,6 +104,31 @@ export function initApi() {
     res.json(getReadings(req.params.potId, since));
   });
 
+  // ---- analytics: watering prediction (src/analytics) ----
+  app.get("/api/pots/:potId/analytics", (req, res) => {
+    if (!getPot(req.params.potId)) return res.status(404).json({ error: "unknown pot" });
+    // ?retrain=1 trains it again right now instead of using the cached model
+    res.json(req.query.retrain ? train(req.params.potId) : getAnalytics(req.params.potId));
+  });
+
+  // make up test history for this pot ({ days?: number }), then retrain
+  app.post("/api/pots/:potId/analytics/simulate", express.json(), (req, res) => {
+    const potId = req.params.potId;
+    if (!getPot(potId)) return res.status(404).json({ error: "unknown pot" });
+    const days = Math.min(60, Math.max(3, Number(req.body?.days) || 21));
+    const place = listPots().findIndex((p) => p.id === potId);
+    const made = simulatePot(potId, Math.max(0, place), days);
+    console.log(`analytics: made ${made.rows} test readings for ${potId} (${made.place})`);
+    res.json({ ...made, analytics: train(potId) });
+  });
+
+  // remove the test history again (back to real readings)
+  app.delete("/api/pots/:potId/analytics/simulate", (req, res) => {
+    const removed = clearSimulated(req.params.potId);
+    forgetAnalytics(req.params.potId);
+    res.json({ removed, analytics: train(req.params.potId) });
+  });
+
   // ---- memory ----
   app.get("/api/pots/:potId/memory", (req, res) => {
     res.json(getMemory(req.params.potId));
@@ -143,7 +174,7 @@ export function initApi() {
     res.json(chatterState());
   });
 
-  // body: { auto?, everyMin? }
+  // body: { auto?, everyMin?, remarks? }
   app.put("/api/chatter/settings", express.json(), (req, res) => {
     saveChatterSettings(req.body ?? {});
     res.json(chatterState());

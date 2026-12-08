@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS readings (
     humidity  REAL,
     lux       REAL,
     moisture  INTEGER,
-    soil_temp REAL
+    soil_temp REAL,
+    simulated INTEGER NOT NULL DEFAULT 0  -- 1 = made-up test data (npm run simulate)
   );
 
 CREATE INDEX IF NOT EXISTS idx_readings_pot_ts ON readings (pot_id, ts);
@@ -44,4 +45,12 @@ CREATE INDEX IF NOT EXISTS idx_memory_pot ON memory (pot_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+  );
+
+-- The watering-prediction model trained for each pot (src/analytics), kept so
+-- you can see what's deployed. Retrained every 10 minutes.
+CREATE TABLE IF NOT EXISTS models (
+    pot_id     TEXT PRIMARY KEY,
+    trained_at INTEGER NOT NULL,
+    model      TEXT NOT NULL       -- JSON: coefficients + test scores
   );

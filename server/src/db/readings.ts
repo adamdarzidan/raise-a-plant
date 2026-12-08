@@ -17,15 +17,17 @@ export function insertReadings(potId: string, data: Reading) {
   console.log(`db: saved reading from ${potId}`);
 }
 
+// Real readings only: made-up test data (simulated=1) is only used by the
+// analytics tab, so the plants never talk about fake numbers.
 export function getLatestReading(potId: string) {
   return db
-    .prepare(`SELECT * FROM readings WHERE pot_id=? ORDER BY ts DESC LIMIT 1 `)
+    .prepare(`SELECT * FROM readings WHERE pot_id=? AND simulated=0 ORDER BY ts DESC LIMIT 1`)
     .get(potId);
 }
 
 export function getReadings(potId: string, since: number) {
   return db
-    .prepare(`SELECT * FROM readings WHERE pot_id=? AND ts>=? ORDER BY ts`)
+    .prepare(`SELECT * FROM readings WHERE pot_id=? AND ts>=? AND simulated=0 ORDER BY ts`)
     .all(potId, since);
 }
 

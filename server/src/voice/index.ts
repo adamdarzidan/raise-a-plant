@@ -57,6 +57,22 @@ export async function transcribe(wav: Buffer): Promise<string> {
   }
 }
 
+// Shapes the voice for a small speaker on a USB-powered amp:
+// - highpass: a tiny speaker can't play deep bass; trying makes it rattle and click
+// - lowpass: the pot plays at 16 kHz, so nothing above 7.5 kHz survives anyway
+// - compressor + limiter: evens out loud syllables, so peaks don't clip or make
+//   the amp's 5 V dip (both sound choppy), while quiet words stay clear
+// - short fade in and 80 ms of silence on each end: no pop when it starts/stops
+const SPEAKER_FILTER = [
+  "highpass=f=180:poles=2",
+  "lowpass=f=7500",
+  "acompressor=threshold=-22dB:ratio=3:attack=5:release=120:makeup=2",
+  "alimiter=limit=0.7:level=false",
+  "afade=t=in:d=0.01",
+  "adelay=80:all=1",
+  "apad=pad_dur=0.08",
+].join(",");
+
 // Text -> speech with Kokoro, converted to MP3 for the ESP32.
 // Returns the file name inside AUDIO_DIR and how long it plays for.
 export async function speak(
@@ -76,6 +92,7 @@ export async function speak(
   try {
     await run("ffmpeg", [
       "-loglevel", "error", "-y", "-i", wav,
+      "-af", SPEAKER_FILTER,
       "-ac", "1", "-ar", "22050", "-b:a", "64k", // mono, small: it's a tiny speaker
       path.join(AUDIO_DIR, mp3),
     ]);

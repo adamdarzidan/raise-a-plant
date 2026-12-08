@@ -157,6 +157,7 @@ def mp3_to_pcm(mp3):
 
 # Commands the server sends to cable pots (plants chatting with each other):
 #   {"play": "/audio/x.mp3", "emotion": "happy", "id": "ab12"}  -> play it
+#     (+ "listen": true -> the pot reopens its mic afterwards)
 #   {"stop": true}                                              -> cut it short
 def relay_commands(server, host):
     sub = subprocess.Popen([find_mosquitto("mosquitto_sub"), "-h", host, "-v", "-t", "pots/+/cmd"],
@@ -187,7 +188,7 @@ def play_chat_line(ser, server, cmd):
         with urllib.request.urlopen(f"{server}{cmd['play']}", timeout=30) as r:
             pcm = mp3_to_pcm(r.read())
         print(f"bridge: chat line ({len(pcm) / (REPLY_RATE * 2):.1f} s) -> pot", flush=True)
-        send_reply(ser, pcm, cmd.get("emotion", "neutral"), False, cmd.get("id", ""))
+        send_reply(ser, pcm, cmd.get("emotion", "neutral"), bool(cmd.get("listen")), cmd.get("id", ""))
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"bridge: couldn't fetch chat line: {e}", flush=True)
 

@@ -6,7 +6,8 @@
   "scripts": {
     "broker": "mosquitto -c mqtt.config",
     "server": "tsx watch src/index.ts",
-    "dev": "concurrently -n broker,server -c blue,green \"npm run broker\" \"npm run server\""
+    "dev": "concurrently -n broker,server -c blue,green \"npm run broker\" \"npm run server\"",
+    "simulate": "tsx scripts/simulate.ts"
   },
   "keywords": [],
   "author": "",

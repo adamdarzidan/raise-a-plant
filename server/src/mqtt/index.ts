@@ -54,6 +54,7 @@ export function initMqtt() {
 
     // missing sensor -> null (better-sqlite3 throws on undefined)
     insertReadings(potId, data);
+    potEvents.emit("reading", { potId, reading: data }); // reactions/ watches for big changes
   });
 
   client.on("reconnect", () => console.log("mqtt: reconnecting..."));

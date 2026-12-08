@@ -21,7 +21,9 @@ bool voiceIsSpeaking();
 // Stop talking right now (the button was pressed: a human wants to talk).
 void voiceInterrupt();
 
-// Wi-Fi mode, from MQTT commands: play a chat line (path on the server, e.g.
+// Wi-Fi mode, from MQTT commands: play a line (plant chat, or the plant
+// commenting on its sensors) (path on the server, e.g.
 // "/audio/x.mp3"), or stop playing one (a human started talking elsewhere).
-void voicePlayRemote(const char *path, const char *emotion, const char *id);
+// listen: reopen the mic afterwards (the plant asked you something).
+void voicePlayRemote(const char *path, const char *emotion, const char *id, bool listen = false);
 void voiceStopRemote();

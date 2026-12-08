@@ -39,13 +39,16 @@ let current: Chat | null = null; // the running chat, or the last one
 let ctrl: AbortController | null = null;
 let lastHuman = 0;
 let lastChatEnd = Date.now(); // so the first auto chat waits a full interval
+let floorHeldUntil = 0; // a plant is making a remark (see sayOnPot)
 
 export const chatterSettings = () => ({
   auto: getSetting("chatter_auto", false),
   everyMin: getSetting("chatter_every_min", 15),
+  remarks: getSetting("remarks", true), // plants comment on big sensor changes
 });
 
-export function saveChatterSettings(s: { auto?: boolean; everyMin?: number }) {
+export function saveChatterSettings(s: { auto?: boolean; everyMin?: number; remarks?: boolean }) {
+  if (s.remarks !== undefined) setSetting("remarks", !!s.remarks);
   if (s.auto !== undefined) setSetting("chatter_auto", !!s.auto);
   if (s.everyMin !== undefined) setSetting("chatter_every_min", Math.max(1, Math.round(s.everyMin)));
 }
@@ -59,6 +62,25 @@ export function chatterState() {
 }
 
 // ---- floor control ----
+
+// Nobody is talking: no plant chat, no remark playing, and no human for quietMs.
+export function floorIsFree(quietMs = HUMAN_QUIET_MS) {
+  return current?.status !== "running" && Date.now() > floorHeldUntil && Date.now() - lastHuman > quietMs;
+}
+
+// One plant says something on its own (e.g. reacting to its sensors).
+// listen: reopen its mic afterwards, for when it asked you something.
+export async function sayOnPot(potId: string, reply: PlantReply, listen: boolean) {
+  const pot = getPot(potId);
+  if (!pot || !isOnline(pot)) return "offline";
+  const { file, seconds } = await speak(reply.say, voiceFor(pot));
+  floorHeldUntil = Date.now() + (seconds + 15) * 1000;
+  try {
+    return await playLine(potId, file, seconds, reply.emotion, new AbortController().signal, listen);
+  } finally {
+    floorHeldUntil = 0;
+  }
+}
 
 // A human is talking to potId: everyone else stops and listens.
 export function humanTalking(potId: string) {
@@ -94,6 +116,7 @@ export function startChat(a: string, b: string, startedBy: Chat["startedBy"] = "
   if (!getPot(a) || !getPot(b)) throw new Error("unknown pot");
   if (current?.status === "running") throw new Error("a chat is already going");
   if (Date.now() - lastHuman < MANUAL_QUIET_MS) throw new Error("someone is talking to a plant right now");
+  if (Date.now() < floorHeldUntil) throw new Error("a plant is talking right now");
 
   const chat: Chat = { id: crypto.randomUUID(), pots: [a, b], lines: [], status: "running", startedBy, startedAt: Date.now() };
   current = chat;
@@ -181,9 +204,10 @@ function playLine(
   seconds: number,
   emotion: string,
   signal: AbortSignal,
+  listen = false,
 ): Promise<string> {
   const id = crypto.randomUUID().slice(0, 8);
-  if (file) sendCommand(potId, { play: `/audio/${file}`, emotion, id });
+  if (file) sendCommand(potId, { play: `/audio/${file}`, emotion, id, ...(listen ? { listen: true } : {}) });
 
   return new Promise((resolve) => {
     const finish = (result: string) => {
@@ -214,8 +238,7 @@ export function initChatter() {
   // plants chatting on their own (turned on from the dashboard)
   setInterval(() => {
     const { auto, everyMin } = chatterSettings();
-    if (!auto || current?.status === "running") return;
-    if (Date.now() - lastHuman < HUMAN_QUIET_MS) return;
+    if (!auto || !floorIsFree()) return;
     if (Date.now() - lastChatEnd < everyMin * 60_000) return;
     const online = listPots().filter(isOnline);
     if (online.length < 2) return;

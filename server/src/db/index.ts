@@ -9,6 +9,7 @@ export function initDb() {
   // columns added after the first version (an existing pot.db gets them here)
   addColumn("pots", "voice", "TEXT");
   addColumn("memory", "with_who", "TEXT");
+  addColumn("readings", "simulated", "INTEGER NOT NULL DEFAULT 0");
 }
 
 function addColumn(table: string, column: string, type: string) {

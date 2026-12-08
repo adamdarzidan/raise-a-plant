@@ -48,7 +48,7 @@ static void listenForAnswer() {
 // The bridge can also send "STOP" after a packet to cut a chat line short.
 #include <mbedtls/base64.h>
 
-void voicePlayRemote(const char *, const char *, const char *) {} // via USB instead
+void voicePlayRemote(const char *, const char *, const char *, bool) {} // via USB instead
 void voiceStopRemote() { stopRemote = true; }
 
 static void sendOverSerial() {
@@ -160,7 +160,7 @@ static PlayResult receiveAndPlay(unsigned long waitMs, Reply &r) {
                 r.id[0] ? "chat line" : "reply", r.emotion);
 
   const float PLAY_RATE = REPLY_RATE * 2;           // bytes of audio played per second
-  const size_t MIN_HEAD_START = REPLY_RATE * 2 / 4; // always buffer at least 250 ms
+  const size_t MIN_HEAD_START = REPLY_RATE * 2 / 2; // always buffer at least 500 ms
   const size_t STEP = 256 * 2;                      // play 16 ms at a time (bytes)
   size_t got = 0, played = 0;                       // bytes received / bytes played
   unsigned long last = millis(), firstByte = 0;
@@ -168,6 +168,8 @@ static PlayResult receiveAndPlay(unsigned long waitMs, Reply &r) {
   uint32_t expected = 0;
   int stopMatched = 0; // "STOP" sent after the packet
   bool interrupted = false;
+  bool dry = false; // ran out of audio mid-line (faded out, waiting for more)
+  unsigned long lastWrite = 0;
   stopOwn = false;
   stopRemote = false;
   speaking = true;
@@ -206,12 +208,13 @@ static PlayResult receiveAndPlay(unsigned long waitMs, Reply &r) {
     // 2. play a small piece if we're far enough ahead
     size_t ready = (got - played) & ~(size_t)1; // whole samples only
     // Start once the audio already here will last until the rest arrives,
-    // judged from how fast it's actually coming in (plus 30% margin).
+    // judged from how fast it's actually coming in (plus 60% margin, so it
+    // doesn't run dry halfway: every gap would be a click).
     if (!started) {
       float secs = (millis() - firstByte) / 1000.0f;
       float inRate = secs > 0.05f ? got / secs : 0; // bytes/s measured so far
       bool enoughBuffered = got >= MIN_HEAD_START && inRate > 0 &&
-                            (len - got) / inRate * 1.3f <= got / PLAY_RATE;
+                            (len - got) / inRate * 1.6f <= got / PLAY_RATE;
       if (got >= len || enoughBuffered) {
         started = true;
         lcdSpeaking(r.emotion); // the face switches to Claude's emotion
@@ -227,6 +230,13 @@ static PlayResult receiveAndPlay(unsigned long waitMs, Reply &r) {
       lcdTalkLevel(min<uint32_t>(255, sum / (want / 2) / 12));
       speakerWritePcm(piece, want / 2);
       played += want;
+      dry = false;
+      lastWrite = millis();
+    } else if (started && !dry && got < len && millis() - lastWrite > 60) {
+      // the speaker holds ~90 ms; if nothing new for 60 ms it's about to run
+      // dry: fade out smoothly rather than cut to silence
+      speakerPausePcm();
+      dry = true;
     } else if (avail <= 0) {
       vTaskDelay(1);
     }
@@ -283,7 +293,9 @@ static void voiceTask(void *) {
       if (res != NOTHING) {
         if (r.id[0])
           potEvent(res == PLAYED ? "done" : "interrupted", r.id);
-        if (res == PLAYED)
+        if (res == PLAYED && r.listen)
+          listenForAnswer();
+        else if (res == PLAYED)
           lcdDoneSpeaking();
         else
           lcdIdle();
@@ -303,7 +315,7 @@ const uint16_t SERVER_PORT = 4000;
 
 // a chat line waiting to be played (set from MQTT in loop(), taken here)
 static portMUX_TYPE remoteLock = portMUX_INITIALIZER_UNLOCKED;
-static bool remotePending = false;
+static bool remotePending = false, remoteListen = false;
 static char remotePath[128], remoteEmotion[32], remoteId[24];
 
 void voiceStopRemote() {
@@ -313,7 +325,7 @@ void voiceStopRemote() {
   portEXIT_CRITICAL(&remoteLock);
 }
 
-void voicePlayRemote(const char *path, const char *emotion, const char *id) {
+void voicePlayRemote(const char *path, const char *emotion, const char *id, bool listen) {
   if (busy || micIsRecording()) { // talking with a human: not now
     potEvent("busy", id);
     return;
@@ -322,6 +334,7 @@ void voicePlayRemote(const char *path, const char *emotion, const char *id) {
   strlcpy(remotePath, path, sizeof remotePath);
   strlcpy(remoteEmotion, emotion, sizeof remoteEmotion);
   strlcpy(remoteId, id, sizeof remoteId);
+  remoteListen = listen;
   remotePending = true;
   portEXIT_CRITICAL(&remoteLock);
 }
@@ -425,6 +438,7 @@ static void voiceTask(void *) {
       memcpy(path, remotePath, sizeof path);
       memcpy(emotion, remoteEmotion, sizeof emotion);
       memcpy(id, remoteId, sizeof id);
+      bool listen = remoteListen;
       remotePending = false;
       portEXIT_CRITICAL(&remoteLock);
 
@@ -432,7 +446,9 @@ static void voiceTask(void *) {
       bool finished = playFromServer(path, emotion, true);
       busy = false;
       potEvent(finished ? "done" : "interrupted", id);
-      if (finished)
+      if (finished && listen)
+        listenForAnswer();
+      else if (finished)
         lcdDoneSpeaking();
       else
         lcdIdle();

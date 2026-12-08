@@ -18,6 +18,9 @@ export const EMOTIONS = [
 ] as const;
 export type Emotion = (typeof EMOTIONS)[number];
 
+// memory rows where the plant spoke up about its sensors use this as with_who
+export const SENSORS = "sensors";
+
 // A gap longer than this between messages = a new conversation.
 export const CONVERSATION_GAP_MS = 3 * 60_000;
 // After this many back-and-forths the plant is told to wrap up
@@ -100,8 +103,9 @@ function historyTurns(memory: MemoryRow[], names: Record<string, string>) {
     const gap = i === 0 ? 0 : m.ts - memory[i - 1]!.ts;
     const note = i > 0 && gap > CONVERSATION_GAP_MS ? `(New conversation, ${ago(gap)} later.) ` : "";
     const who = m.with_who ? `${names[m.with_who] ?? m.with_who} (another plant)` : "Your human";
+    const said = m.with_who === SENSORS ? `(You noticed a change: ${m.heard})` : `${who} said: "${m.heard}"`;
     return [
-      { role: "user" as const, content: `${note}${who} said: "${m.heard}"` },
+      { role: "user" as const, content: `${note}${said}` },
       {
         role: "assistant" as const,
         content: JSON.stringify({ say: m.reply, emotion: m.emotion, keep_talking: true }),
@@ -116,7 +120,7 @@ export function conversationLength(memory: MemoryRow[]) {
   let t = Date.now();
   for (let i = memory.length - 1; i >= 0; i--) {
     const m = memory[i]!;
-    if (m.with_who || t - m.ts > CONVERSATION_GAP_MS) break;
+    if ((m.with_who && m.with_who !== SENSORS) || t - m.ts > CONVERSATION_GAP_MS) break;
     n++;
     t = m.ts;
   }
@@ -205,4 +209,24 @@ Right now you're not talking to your human: you're chit-chatting with ${other.na
     last.content = `${last.content}\n(This is your last line: wrap the chat up naturally.)`;
   }
   return ask(system, messages);
+}
+
+// Nobody said anything: the plant noticed a big change in its sensors and
+// comments on it out loud.
+export async function plantRemark(
+  change: string,
+  me: SelfKnowledge,
+  personality: Personality,
+  memory: MemoryRow[] = [],
+  names: Record<string, string> = {},
+): Promise<PlantReply> {
+  return ask(`${personalityText(personality)}\n\n${RULES}`, [
+    ...historyTurns(memory, names),
+    {
+      role: "user",
+      content: `${aboutYou(me)}
+
+(Nobody said anything. You just noticed a big change: ${change}. React to it out loud, in character, as if your human is nearby. Talk about what the change means for you (for example, moisture jumping up means you were just watered; light jumping up means someone switched a light on or opened the curtains). keep_talking is true only if you ask your human something.)`,
+    },
+  ]);
 }

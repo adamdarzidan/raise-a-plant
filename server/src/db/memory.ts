@@ -54,3 +54,10 @@ export function remember(
 export function clearMemory(potId: string) {
   db.prepare(`DELETE FROM memory WHERE pot_id = ?`).run(potId);
 }
+
+// The most recent exchange (the dashboard shows the face it made)
+export function lastExchange(potId: string) {
+  return db
+    .prepare(`SELECT * FROM memory WHERE pot_id = ? ORDER BY id DESC LIMIT 1`)
+    .get(potId) as MemoryRow | undefined;
+}

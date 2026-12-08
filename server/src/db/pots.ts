@@ -67,6 +67,7 @@ export function deletePot(potId: string) {
   db.prepare(`DELETE FROM pots WHERE id = ?`).run(potId);
   db.prepare(`DELETE FROM memory WHERE pot_id = ?`).run(potId);
   db.prepare(`DELETE FROM readings WHERE pot_id = ?`).run(potId);
+  db.prepare(`DELETE FROM models WHERE pot_id = ?`).run(potId);
 }
 
 export const potName = (pot: PotRow) => pot.name?.trim() || pot.id;
