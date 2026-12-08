@@ -8,3 +8,14 @@ server/models/*.bin
 
 # generated spoken replies
 server/audio/
+
+# the database (made automatically; holds the plants' memories)
+server/pot.db
+server/pot.db-shm
+server/pot.db-wal
+
+# build output / caches
+__pycache__/
+.next/
+.pio/
+.DS_Store
