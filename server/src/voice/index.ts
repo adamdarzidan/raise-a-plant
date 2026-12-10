@@ -36,6 +36,7 @@ export function warmUpVoice() {
   );
 }
 
+// generate a unique temp path, keeps separate recordings from overwriting each other
 function tmpFile(ext: string) {
   return path.join(os.tmpdir(), `pot-${crypto.randomUUID()}.${ext}`);
 }
@@ -52,6 +53,7 @@ export async function transcribe(wav: Buffer): Promise<string> {
     ]);
     // whisper marks non-speech like "[BLANK_AUDIO]" or "(wind blowing)"
     return stdout.replace(/\[[^\]]*\]|\([^)]*\)/g, "").trim();
+    // delete the temp file 
   } finally {
     await fs.rm(file, { force: true });
   }
@@ -75,6 +77,10 @@ const SPEAKER_FILTER = [
 
 // Text -> speech with Kokoro, converted to MP3 for the ESP32.
 // Returns the file name inside AUDIO_DIR and how long it plays for.
+// 1. creates the audio directory if needed and removes old replies, 2. uses kokoro
+// to generate speech or default if voice isn't supported 3. calculates generated 
+// audio's duration 4. saves the temp wav 5. runs ffmpeg to apply filters and convert to mp3
+// 5. deletes temp wav and returns file and time 
 export async function speak(
   text: string,
   voice = DEFAULT_VOICE,
@@ -102,6 +108,7 @@ export async function speak(
   return { file: mp3, seconds };
 }
 
+// checks files in the audio directory and deletes those last modified more than an hour ago 
 async function deleteOldReplies() {
   const now = Date.now();
   for (const name of await fs.readdir(AUDIO_DIR)) {

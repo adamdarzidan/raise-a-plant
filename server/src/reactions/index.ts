@@ -121,6 +121,7 @@ async function speakUp(potId: string, change: string) {
   }
 }
 
+// starts listening for new sensor readings, doesn't read the sensor itself --> connects incoming readings to the reaction logic 
 export function initReactions() {
   potEvents.on("reading", ({ potId, reading }: { potId: string; reading: Reading }) => onReading(potId, reading));
 }
